@@ -45,6 +45,7 @@ type Row = {
   uuid?: string
   timestamp?: string
   isMeta?: boolean
+  origin?: { kind?: string }
   isCompactSummary?: boolean
   isSidechain?: boolean
   thinkingDurationMs?: number
@@ -52,6 +53,18 @@ type Row = {
 }
 
 const hasText = (blocks: Block[]) => blocks.some(b => b?.type === 'text')
+
+// User rows that someone other than you sent: a background task's
+// notification, another session's message or a subagent's report (saved
+// hidden). One may wake Claude for a turn of its own, but the answers after it
+// are timed from your last message. Older transcripts have no origin.
+const DELIVERED = new Set(['task-notification', 'peer'])
+const isDelivered = (row: Row) => row.type === 'user' && DELIVERED.has(row.origin?.kind ?? '')
+
+// A slash command's row (/context, a skill). It restarts the clock only if
+// Claude answers it: /context while you wait for a background job doesn't.
+const COMMAND = /^\s*<(command-name|command-message|local-command-stdout|local-command-caveat)>/
+const isCommand = (row: Row) => row.type === 'user' && typeof row.message?.content === 'string' && COMMAND.test(row.message.content)
 
 // Rows the transcript draws as a prompt, an answer's text or a command's output.
 function isShown(row: Row): boolean {
@@ -84,6 +97,9 @@ export class HistoryReader {
   private lastTextTime: number | null = null
   private turnTokens = new Map<string, number>()
   private turnThinking = 0
+  // When a slash command was sent that Claude hasn't answered yet: if it does,
+  // the clock restarts from then.
+  private commandTime: number | null = null
   // Tool calls waiting for their result: id -> when the request was saved.
   private toolStarts = new Map<string, number>()
   // A request goes out right after the row before its answer (a prompt or a
@@ -129,12 +145,14 @@ export class HistoryReader {
       return
     }
     if (!this.isStarted) {
-      if (row.type !== 'user' || !isShown(row)) return
+      if (row.type !== 'user' || !isShown(row) || isDelivered(row) || isCommand(row)) return
       this.isStarted = true
     }
     const when = Date.parse(row.timestamp ?? '')
     const message = row.message
     const usage = row.type === 'assistant' ? message?.usage : undefined
+    // Claude answering a slash command: the clock runs from the command.
+    if (row.type === 'assistant' && this.commandTime !== null) this.restart(this.commandTime)
     if (row.type === 'assistant' && message) {
       if (message.id && typeof usage?.output_tokens === 'number') this.turnTokens.set(message.id, usage.output_tokens)
       if (typeof row.thinkingDurationMs === 'number') this.turnThinking += row.thinkingDurationMs
@@ -148,22 +166,46 @@ export class HistoryReader {
         if (start !== undefined && when - start >= 0) this.tools[b.tool_use_id] = when - start
       }
     }
-    if (!isShown(row) || Number.isNaN(when)) return
+    if (Number.isNaN(when)) return
+    // Something you didn't send, drawn or hidden, wakes Claude: where it had
+    // stopped keeps its time, and the clock, and what the turn wrote and
+    // thought, run on from your message. A command left unanswered before it
+    // never will be.
+    if (isDelivered(row)) {
+      this.endStretch()
+      this.commandTime = null
+    }
+    if (!isShown(row)) return
     const local = shift(when)
     if (row.uuid) this.rows[row.uuid] = local
     const msgId = message?.id
     if (msgId && !(msgId in this.rows)) this.rows[msgId] = local
-    if (row.type === 'user') {
-      this.closeTurn({ finals: this.finals, durations: this.durations, thinking: this.thinking, tokens: this.tokens })
-      this.lastReply = null
-      this.lastTextTime = null
-      this.turnTokens = new Map()
-      this.turnThinking = 0
-      this.promptTime = local
+    if (row.type === 'user' && isCommand(row)) {
+      this.endStretch()
+      this.commandTime = local
+    } else if (row.type === 'user' && !isDelivered(row)) {
+      this.endStretch()
+      this.restart(local)
     } else if (row.type === 'assistant' && msgId) {
       this.lastReply = msgId
       this.lastTextTime = local
     }
+  }
+
+  // Claude has stopped: its last answer so far becomes the turn's last.
+  private endStretch(): void {
+    this.closeTurn({ finals: this.finals, durations: this.durations, thinking: this.thinking, tokens: this.tokens })
+    this.lastReply = null
+    this.lastTextTime = null
+  }
+
+  // A new request of yours: the clock, and what the turn wrote and thought,
+  // start again from `at`.
+  private restart(at: number): void {
+    this.promptTime = at
+    this.commandTime = null
+    this.turnTokens = new Map()
+    this.turnThinking = 0
   }
 
   // Each answer's usage says how much it wrote to the cache and for how long:

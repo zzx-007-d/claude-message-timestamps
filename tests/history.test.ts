@@ -63,6 +63,131 @@ test('a message sent while Claude works does not restart the turn', () => {
   expect(out.durations).toEqual({ msg_2: 60_000 })
 })
 
+// A background task's notification, or a message from another session, is
+// saved as a user row too, and starts a turn of its own when Claude was idle.
+// It isn't a message you sent: the answers after it are timed from your last
+// one. On 30 Nov 2026 a 35-minute job showed "1m 17s", timed from the
+// notification that woke Claude for its last answer.
+const notification = (uuid: string, time: string, kind = 'task-notification') => ({
+  type: 'user',
+  uuid,
+  timestamp: at(time),
+  origin: { kind, producer: 'session-task' },
+  promptSource: 'system',
+  message: { content: '<task-notification>\n<task-id>b2bnhd1ic</task-id>\n</task-notification>' },
+})
+
+test('a notification that wakes Claude does not restart the clock', () => {
+  const out = read([
+    { ...prompt('p1', '00:00'), origin: { kind: 'human' } },
+    text('a1', 'msg_1', '01:00'),
+    notification('n1', '12:00'),
+    text('a2', 'msg_2', '16:00'),
+    notification('n2', '34:00'),
+    text('a3', 'msg_3', '35:17'),
+  ])
+  // Each time Claude stopped still gets its time, all counted from your message.
+  expect(out.finals).toEqual(['msg_1', 'msg_2', 'msg_3'])
+  expect(out.durations).toEqual({ msg_1: 60_000, msg_2: 960_000, msg_3: 2_117_000 })
+  // The notifications themselves keep their own time.
+  expect(out.rows.n1).toBeDefined()
+})
+
+// A subagent's report (and some notifications) is saved as a hidden row: it
+// isn't drawn, but it still wakes Claude, so the answer before it keeps its
+// time and the one after is timed from your message.
+test("a subagent's hidden report does not restart the clock either", () => {
+  const out = read([
+    { ...prompt('p1', '00:00'), origin: { kind: 'human' } },
+    text('a1', 'msg_1', '01:00'),
+    { ...notification('h1', '10:00', 'peer'), isMeta: true, origin: { kind: 'peer', handback: true } },
+    text('a2', 'msg_2', '11:00'),
+  ])
+  expect(out.finals).toEqual(['msg_1', 'msg_2'])
+  expect(out.durations).toEqual({ msg_1: 60_000, msg_2: 660_000 })
+  expect(out.rows.h1).toBeUndefined()
+})
+
+// What Claude wrote and thought adds up from your message too, as the time does.
+test('what Claude wrote and thought adds up across a notification', () => {
+  const out = read([
+    { ...prompt('p1', '00:00'), origin: { kind: 'human' } },
+    worked(text('a1', 'msg_1', '01:00'), 100, 2_000),
+    notification('n1', '12:00'),
+    worked(text('a2', 'msg_2', '13:00'), 50, 1_000),
+  ])
+  expect(out.tokens).toEqual({ msg_1: 100, msg_2: 150 })
+  expect(out.thinking).toEqual({ msg_1: 2_000, msg_2: 3_000 })
+})
+
+// A slash command is saved as a user row too. One Claude doesn't answer, like
+// /context while you wait for a background job, doesn't restart the clock;
+// one it answers, like a skill, is a new request and does.
+const command = (uuid: string, time: string, name: string) => ({
+  type: 'user',
+  uuid,
+  timestamp: at(time),
+  message: { content: `<command-name>/${name}</command-name>\n<command-message>${name}</command-message>` },
+})
+const commandOutput = (uuid: string, time: string) => ({
+  type: 'system',
+  subtype: 'local_command',
+  uuid,
+  timestamp: at(time),
+  content: '<local-command-stdout>ok</local-command-stdout>',
+})
+
+test('a command Claude does not answer does not restart the clock', () => {
+  const out = read([
+    { ...prompt('p1', '00:00'), origin: { kind: 'human' } },
+    text('a1', 'msg_1', '00:10'),
+    command('c1', '05:00', 'context'),
+    commandOutput('o1', '05:01'),
+    notification('n1', '35:00'),
+    text('a2', 'msg_2', '35:17'),
+  ])
+  expect(out.durations).toEqual({ msg_1: 10_000, msg_2: 2_117_000 })
+  expect(out.rows.c1).toBeDefined()
+})
+
+test('a command Claude answers restarts the clock', () => {
+  const out = read([
+    { ...prompt('p1', '00:00'), origin: { kind: 'human' } },
+    text('a1', 'msg_1', '00:10'),
+    command('c1', '10:00', 'brainstorm'),
+    text('a2', 'msg_2', '10:30'),
+  ])
+  expect(out.durations).toEqual({ msg_1: 10_000, msg_2: 30_000 })
+})
+
+// Reading only the end of a long history, the first whole turn is one you
+// started: a turn a notification woke is timed from a message cut off.
+test('read from its middle, the history starts at a message you sent', () => {
+  const reader = new HistoryReader({ isWindow: true })
+  reader.feed(
+    lines([
+      notification('n1', '00:00'),
+      text('a1', 'msg_1', '00:30'),
+      { ...prompt('p2', '05:00'), origin: { kind: 'human' } },
+      text('a2', 'msg_2', '05:20'),
+    ]),
+  )
+  const out = reader.times()
+  expect(out.finals).toEqual(['msg_2'])
+  expect(out.durations).toEqual({ msg_2: 20_000 })
+})
+
+test('a message you send after a notification starts the clock again', () => {
+  const out = read([
+    { ...prompt('p1', '00:00'), origin: { kind: 'human' } },
+    notification('n1', '05:00'),
+    text('a1', 'msg_1', '06:00'),
+    { ...prompt('p2', '20:00'), origin: { kind: 'human' } },
+    text('a2', 'msg_2', '20:30'),
+  ])
+  expect(out.durations).toEqual({ msg_1: 360_000, msg_2: 30_000 })
+})
+
 test('a turn with no text yet has no duration', () => {
   const out = read([prompt('p1', '00:00'), tool('a1', 'msg_1', '00:05')])
   expect(out.finals).toEqual([])

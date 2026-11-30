@@ -55,7 +55,7 @@ claude plugin disable message-timestamps@zzx-007-d
 23:21 · 2m 14s
 ```
 
-Each answer shows, in grey at its bottom right, the time it finished and how long Claude took since you sent your message. It shows up together with the answer, so you don't have to hover. While Claude is still working, the length counts up.
+Each answer shows, in grey at its bottom right, the time it finished and how long Claude took since you sent your message. It shows up together with the answer, so you don't have to hover. While Claude is still working, the length counts up. When a background task finishing, a subagent's report or a message from another session wakes Claude up again, the answers after it are still counted from your last message, so a long job shows its whole length. So is a slash command Claude doesn't answer, like `/context` while you wait.
 
 A setting, off by default, adds how long Claude thought and how many tokens it wrote, tool calls included: `thought 40s · 12k tokens`. In the desktop app this appears to the left of the time while you point at it; in the terminal it always shows. It comes a second or two after the answer, once the answer is saved, and leaves out work done by subagents.
 

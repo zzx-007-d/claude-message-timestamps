@@ -507,13 +507,29 @@ export const register: Register = (on, options) => {
     return withToolTime($.ui.resolve(e), await next(e), total)
   })
 
-  // The start of each turn of the main loop that has a prompt (yours, or a
-  // notification's), not a continuation and not a subagent's.
+  // Whether the next turn to start was woken by something you didn't send: a
+  // background task's notification, another session's message. A prompt
+  // that starts a turn is submitted just before the turn starts; one that is
+  // dropped instead starts none, and leaves the next turn to its own prompt.
+  on('prompt.submit', async ($, e, next) => {
+    if (e.turnId === undefined) isNextTurnDelivered = DELIVERED_ORIGINS.has(e.origin?.kind ?? '')
+    const submitted = await next(e)
+    if ('drop' in submitted) isNextTurnDelivered = false
+    return submitted
+  })
+
+  // The start of each turn of the main loop that has a prompt you sent, not a
+  // continuation, not a subagent's, and not one a notification woke: the
+  // answers after a notification are timed from your last message.
   on('turn.start', async ($, e, next) => {
     const started = await next(e)
     if (e.agentId === undefined && e.text !== '') {
-      const at = await localNow($)
-      await update($, promptAt, () => at)
+      const isDelivered = isNextTurnDelivered
+      isNextTurnDelivered = false
+      if (!isDelivered) {
+        const at = await localNow($)
+        await update($, promptAt, () => at)
+      }
     }
     return started
   })
@@ -844,6 +860,17 @@ let isWanted = false
 function retryLater(): void {
   isWanted = true
 }
+
+// Where a prompt came from (`prompt.submit`'s origin) when it isn't you: a
+// background task's notification, another session's or a subagent's message,
+// a background observer's report. A turn one of these starts doesn't restart
+// the clock. Your Enter, a scheduled task, a channel message or a plugin's
+// prompt does.
+const DELIVERED_ORIGINS = new Set(['task-notification', 'peer', 'peer-send-message', 'projects-relay', 'observer', 'observer-activity'])
+
+// Set when the prompt about to start a turn is a notification or another
+// session's message, read and cleared as that turn starts (turn.start).
+let isNextTurnDelivered = false
 
 // One poller per module load, started from whichever lasting hook runs first
 // (session.start may not run again after a /reload-plugins).
