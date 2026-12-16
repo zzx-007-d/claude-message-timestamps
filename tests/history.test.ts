@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { firstNewline, HistoryReader, HistoryTail, readWindow, utf8Length } from '../hooks/transcript'
+import { DELIVERED, firstNewline, HistoryReader, HistoryTail, readWindow, utf8Length } from '../hooks/transcript'
 import sample from './sample-history'
 
 // Rows as Claude Code saves them, one JSON object per line.
@@ -100,6 +100,15 @@ test('a notification that wakes Claude does not restart the clock', () => {
   expect(out.durations).toEqual({ msg_1: 60_000, msg_2: 960_000, msg_3: 2_117_000 })
   // The notifications themselves keep their own time.
   expect(out.rows.n1).toBeDefined()
+})
+
+// Read back from the history, the same senders count as not you as they do
+// while the conversation runs.
+test('a message relayed from another project or an observer does not restart the clock', () => {
+  for (const kind of ['peer-send-message', 'projects-relay', 'observer', 'observer-activity']) {
+    const out = read([prompt('p1', '00:00'), text('a1', 'msg_1', '01:00'), notification('n1', '12:00', kind), text('a2', 'msg_2', '16:00')])
+    expect(out.durations).toEqual({ msg_1: 60_000, msg_2: 960_000 })
+  }
 })
 
 // A subagent's report (and some notifications) is saved as a hidden row: it
@@ -517,7 +526,7 @@ test('a real saved session: each turn ends on its last answer, with how long it 
 // The mod tells your prompts from notifications and other sessions' messages
 // by who sent them. A new word for either would go unnoticed.
 test('a real saved session: every prompt says who sent it, in words the mod knows', () => {
-  const known = new Set(['human', 'plugin', 'task-notification', 'peer', 'peer-send-message', 'projects-relay', 'observer', 'observer-activity'])
+  const known = new Set(['human', 'plugin', ...DELIVERED])
   const kinds = sampleRows.filter(isTypedPrompt).map(r => r.origin?.kind)
   expect(kinds).toContain('human')
   for (const kind of kinds) expect(known.has(kind ?? '')).toBe(true)

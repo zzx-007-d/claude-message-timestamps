@@ -26,8 +26,29 @@ export type HistoryTimes = {
   cache: { at: number; ttlMs: number } | null
 }
 
-const FIVE_MINUTES = 5 * 60_000
+export const FIVE_MINUTES = 5 * 60_000
 const ONE_HOUR = 60 * 60_000
+
+// How long the prompt cache holds after a request, from what its answer says
+// it did with the cache, or undefined when it didn't use it. A write says for
+// how long (the shorter when both); one that named no lifetime is priced as
+// five minutes. A request that only read the cache keeps the lifetime
+// written `before`.
+export function cacheLife(
+  usage: {
+    ephemeral_5m_input_tokens?: number
+    ephemeral_1h_input_tokens?: number
+    cache_creation_input_tokens?: number
+    cache_read_input_tokens?: number
+  },
+  before: number | undefined,
+): number | undefined {
+  if ((usage.ephemeral_5m_input_tokens ?? 0) > 0) return FIVE_MINUTES
+  if ((usage.ephemeral_1h_input_tokens ?? 0) > 0) return ONE_HOUR
+  if ((usage.cache_creation_input_tokens ?? 0) > 0) return FIVE_MINUTES
+  if ((usage.cache_read_input_tokens ?? 0) > 0) return before ?? FIVE_MINUTES
+  return undefined
+}
 
 // A time as the wall clock read it then, so the UTC getters give local time.
 const shift = (ms: number) => ms - new Date(ms).getTimezoneOffset() * 60_000
@@ -54,11 +75,13 @@ type Row = {
 
 const hasText = (blocks: Block[]) => blocks.some(b => b?.type === 'text')
 
-// User rows that someone other than you sent: a background task's
-// notification, another session's message or a subagent's report (saved
-// hidden). One may wake Claude for a turn of its own, but the answers after it
-// are timed from your last message. Older transcripts have no origin.
-const DELIVERED = new Set(['task-notification', 'peer'])
+// Where a prompt came from when it isn't you: a background task's
+// notification, another session's or a subagent's message (a subagent's
+// report is saved hidden), a background observer's report. One may wake Claude
+// for a turn of its own, but the answers after it are timed from your last
+// message. Your Enter, a scheduled task, a channel message or a plugin's
+// prompt restarts the clock. Older transcripts have no origin.
+export const DELIVERED = new Set(['task-notification', 'peer', 'peer-send-message', 'projects-relay', 'observer', 'observer-activity'])
 const isDelivered = (row: Row) => row.type === 'user' && DELIVERED.has(row.origin?.kind ?? '')
 
 // A slash command's row (/context, a skill). It restarts the clock only if
@@ -209,21 +232,13 @@ export class HistoryReader {
     this.turnThinking = 0
   }
 
-  // Each answer's usage says how much it wrote to the cache and for how long:
-  // the shorter when both. One that only read it keeps the lifetime written
-  // before; a write that named no lifetime is priced as five minutes.
   private noteCache(row: Row, when: number, usage: Usage | undefined): void {
     if (row.type === 'user') this.sentAt = when
     const id = row.message?.id
     if (!usage || !id || id === this.cachedMsg) return
     this.cachedMsg = id
-    const life = usage.cache_creation ?? {}
-    const written =
-      (life.ephemeral_5m_input_tokens ?? 0) > 0 ? FIVE_MINUTES : (life.ephemeral_1h_input_tokens ?? 0) > 0 ? ONE_HOUR : null
-    const wrote = (usage.cache_creation_input_tokens ?? 0) > 0
-    if (written === null && !wrote && !((usage.cache_read_input_tokens ?? 0) > 0)) return
-    const ttlMs = written ?? (wrote || this.cache === null ? FIVE_MINUTES : this.cache.ttlMs)
-    this.cache = { at: this.sentAt ?? when, ttlMs }
+    const ttlMs = cacheLife({ ...usage, ...usage.cache_creation }, this.cache?.ttlMs)
+    if (ttlMs !== undefined) this.cache = { at: this.sentAt ?? when, ttlMs }
   }
 
   // Records the open turn's last answer, and what the turn took, into `into`.

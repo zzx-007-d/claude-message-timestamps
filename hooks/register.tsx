@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement } from 'claude-code'
 
 import type { Stamps } from '../types'
-import { HistoryReader, HistoryTail, readWindow } from './transcript'
+import { cacheLife, DELIVERED, FIVE_MINUTES, HistoryReader, HistoryTail, readWindow } from './transcript'
 import type { HistoryTimes } from './transcript'
 
 // Times are kept "local-shifted": UTC ms minus the zone offset, so the UTC
@@ -151,10 +151,6 @@ function timesInOrder(map: Stamps): number[] {
 // How long the conversation must have paused before a message for it to get a
 // line saying so.
 const PAUSE_MS = 60 * 60_000
-
-// How long the prompt cache holds a request, as the API reports it.
-const FIVE_MINUTES = 5 * 60_000
-const ONE_HOUR = 60 * 60_000
 
 // The words for the prompt cache's countdown: "cache 42m", "cache expired".
 const CACHE_WORDS: Record<Language, { cache: string; expired: string }> = {
@@ -457,14 +453,8 @@ export const register: Register = (on, options) => {
     if (at !== undefined && result.usage !== null) {
       try {
         const u = result.usage
-        const written =
-          (u.ephemeral_5m_input_tokens ?? 0) > 0 ? FIVE_MINUTES : (u.ephemeral_1h_input_tokens ?? 0) > 0 ? ONE_HOUR : undefined
-        if (written !== undefined || u.cache_read_input_tokens > 0 || u.cache_creation_input_tokens > 0) {
-          // A write that named no lifetime is priced as five minutes.
-          await update($, cache, current => ({
-            at,
-            ttlMs: written ?? (u.cache_creation_input_tokens > 0 ? FIVE_MINUTES : current?.ttlMs ?? FIVE_MINUTES),
-          }))
+        if (cacheLife(u, undefined) !== undefined) {
+          await update($, cache, current => ({ at, ttlMs: cacheLife(u, current?.ttlMs) ?? FIVE_MINUTES }))
         }
       } catch (err) {
         $.ui.log(`message-timestamps: cache: ${String(err)}`, { to: 'debug' })
@@ -514,7 +504,7 @@ export const register: Register = (on, options) => {
   // that starts a turn is submitted just before the turn starts; one that is
   // dropped instead starts none, and leaves the next turn to its own prompt.
   on('prompt.submit', async ($, e, next) => {
-    if (e.turnId === undefined) isNextTurnDelivered = DELIVERED_ORIGINS.has(e.origin?.kind ?? '')
+    if (e.turnId === undefined) isNextTurnDelivered = DELIVERED.has(e.origin?.kind ?? '')
     const submitted = await next(e)
     if ('drop' in submitted) isNextTurnDelivered = false
     return submitted
@@ -862,13 +852,6 @@ let isWanted = false
 function retryLater(): void {
   isWanted = true
 }
-
-// Where a prompt came from (`prompt.submit`'s origin) when it isn't you: a
-// background task's notification, another session's or a subagent's message,
-// a background observer's report. A turn one of these starts doesn't restart
-// the clock. Your Enter, a scheduled task, a channel message or a plugin's
-// prompt does.
-const DELIVERED_ORIGINS = new Set(['task-notification', 'peer', 'peer-send-message', 'projects-relay', 'observer', 'observer-activity'])
 
 // Set when the prompt about to start a turn is a notification or another
 // session's message, read and cleared as that turn starts (turn.start).
