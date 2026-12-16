@@ -314,7 +314,9 @@ function isShownRow(message: { type: string; name?: string; isMeta?: true; conte
   if (message.type === 'system') return message.name === 'local_command'
   const hasText = message.content.some(b => b.type === 'text')
   if (message.type === 'user') {
-    return !message.isMeta && hasText && !message.content.some(b => b.type === 'tool_result')
+    // A pasted image sent with no text is a prompt too.
+    const isPrompt = message.content.some(b => b.type === 'text' || b.type === 'image')
+    return !message.isMeta && isPrompt && !message.content.some(b => b.type === 'tool_result')
   }
   return message.type === 'assistant' && hasText
 }

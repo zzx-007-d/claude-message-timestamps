@@ -59,7 +59,10 @@ const message = m =>
   m && typeof m === 'object'
     ? level(m, { content: c => (Array.isArray(c) ? c.map(block) : redact(c, false)) })
     : redact(m, false)
-const clean = row => level(row, { message, toolUseResult: () => 'redacted' })
+// Who sent a row ("human", "peer", ...): the mod times answers by it. Only
+// the kind is kept; it's one of a few fixed words.
+const origin = o => (o && typeof o === 'object' && typeof o.kind === 'string' ? { kind: o.kind } : redact(o, false))
+const clean = row => level(row, { message, origin, toolUseResult: () => 'redacted' })
 
 // A prompt you typed, as the mod counts one.
 const isPrompt = row =>
@@ -68,7 +71,7 @@ const isPrompt = row =>
   !row.isCompactSummary &&
   (typeof row.message?.content === 'string' ||
     (Array.isArray(row.message?.content) &&
-      row.message.content.some(b => b?.type === 'text') &&
+      row.message.content.some(b => b?.type === 'text' || b?.type === 'image') &&
       !row.message.content.some(b => b?.type === 'tool_result')))
 
 const out = []

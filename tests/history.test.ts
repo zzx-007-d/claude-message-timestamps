@@ -52,6 +52,15 @@ test('the end is the last text row, even when one message has several', () => {
   expect(out.durations).toEqual({ msg_1: 40_000 })
 })
 
+// A pasted screenshot sent with no text is a prompt of its own.
+test('a prompt that is only an image starts a turn and gets its time', () => {
+  const image = { type: 'user', uuid: 'p2', timestamp: at('30:00'), message: { content: [{ type: 'image' }] } }
+  const out = read([prompt('p1', '00:00'), text('a1', 'msg_1', '01:00'), image, text('a2', 'msg_2', '31:00')])
+  expect(out.finals).toEqual(['msg_1', 'msg_2'])
+  expect(out.durations).toEqual({ msg_1: 60_000, msg_2: 60_000 })
+  expect(out.rows.p2).toBeDefined()
+})
+
 test('a message sent while Claude works does not restart the turn', () => {
   const out = read([
     prompt('p1', '00:00'),
@@ -440,6 +449,7 @@ type SampleRow = {
   timestamp?: string
   isMeta?: boolean
   isCompactSummary?: boolean
+  origin?: { kind?: string }
   thinkingDurationMs?: number
   message?: { id?: string; content?: unknown; usage?: { output_tokens?: number } }
 }
@@ -455,7 +465,7 @@ const isTypedPrompt = (r: SampleRow) =>
   !r.isMeta &&
   !r.isCompactSummary &&
   (typeof r.message?.content === 'string' ||
-    (blocksOf(r).some(b => b.type === 'text') && !blocksOf(r).some(b => b.type === 'tool_result')))
+    (blocksOf(r).some(b => b.type === 'text' || b.type === 'image') && !blocksOf(r).some(b => b.type === 'tool_result')))
 
 test('a real saved session: every prompt and answer gets its time', () => {
   const out = readSample()
@@ -502,6 +512,15 @@ test('a real saved session: each turn ends on its last answer, with how long it 
   // make-sample.cjs warns when no turn thought: then a lost thinking time can't show.
   expect(answered.some(t => t.thought > 0)).toBe(true)
   expect(out.thinking).toEqual(figures(t => t.thought))
+})
+
+// The mod tells your prompts from notifications and other sessions' messages
+// by who sent them. A new word for either would go unnoticed.
+test('a real saved session: every prompt says who sent it, in words the mod knows', () => {
+  const known = new Set(['human', 'plugin', 'task-notification', 'peer', 'peer-send-message', 'projects-relay', 'observer', 'observer-activity'])
+  const kinds = sampleRows.filter(isTypedPrompt).map(r => r.origin?.kind)
+  expect(kinds).toContain('human')
+  for (const kind of kinds) expect(known.has(kind ?? '')).toBe(true)
 })
 
 test('a real saved session: every finished tool call gets how long it took', () => {

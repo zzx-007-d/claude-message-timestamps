@@ -74,7 +74,8 @@ function isShown(row: Row): boolean {
     // the prompt before it: not a message you sent.
     if (row.isMeta || row.isCompactSummary) return false
     if (typeof content === 'string') return true
-    return Array.isArray(content) && hasText(content) && !content.some((b: Block) => b?.type === 'tool_result')
+    // A pasted image sent with no text is a prompt too.
+    return Array.isArray(content) && content.some((b: Block) => b?.type === 'text' || b?.type === 'image') && !content.some((b: Block) => b?.type === 'tool_result')
   }
   if (row.type === 'assistant') return Array.isArray(content) && hasText(content)
   // A slash command's printed output (/reload-plugins, /cost, ...).
