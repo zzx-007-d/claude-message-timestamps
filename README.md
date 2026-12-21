@@ -32,7 +32,7 @@ New sessions pick the mod up on their own. In a session that's already open, typ
 
 You need:
 
-- Claude Code with mod support. The mod was built on version 2.1.325 and last tested on 2.1.353. Versions before 2.1.271 can't load it. Mods are an early-access feature, so a future update of Claude Code could break it.
+- Claude Code with mod support. The mod was built on version 2.1.325 and last tested on 2.1.354. Versions before 2.1.271 can't load it. Mods are an early-access feature, so a future update of Claude Code could break it.
 - A Code tab session, in the desktop app or the terminal. The regular Chat tab doesn't run mods.
 
 ### Updating and turning it off
@@ -69,7 +69,7 @@ Slash command output, like `/reload-plugins` or `/cost`, gets a time in the same
 
 The percentage is how much context is left before Claude Code compacts the conversation on its own. The circle empties as the context fills (● ◕ ◑ ◔ ○), and the figure turns yellow under 25% and red under 10%. If you've turned auto-compaction off, it counts against the whole context instead.
 
-The cache figure is how long until the conversation's prompt cache expires. Each message sends Claude the whole conversation, and the parts it has seen recently come from a cache, which is cheaper and faster. Every message restarts the countdown, which lasts an hour or five minutes; the mod reads which from each answer.
+The cache figure is how long until the conversation's prompt cache expires. Each message sends Claude the whole conversation, and the parts it has seen recently come from a cache, which is cheaper and faster. Every message restarts the countdown, which lasts an hour or five minutes. From version 2.1.333, Claude Code itself tells the mod when the cache expires; in older versions, and in a reopened chat until the first answer, the mod works it out from the last answer.
 
 If you leave the chat idle past it, your next message sends everything again uncached and uses much more of your limits, more so in a long conversation. The timer turns yellow under five minutes and reads `cache expired` once it has run out.
 

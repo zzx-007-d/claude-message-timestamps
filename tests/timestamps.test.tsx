@@ -919,7 +919,7 @@ test('turning the cache timer off removes it', { options: { cache_timer: false }
 // A request of the main conversation, answered with this cache usage; returns
 // what the mod then keeps as the cache.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function request($: any, on: any, usage: Record<string, number>, { agentId, before }: { agentId?: string; before?: { at: number; ttlMs: number } } = {}) {
+async function request($: any, on: any, usage: Record<string, number>, { agentId, before, own }: { agentId?: string; before?: { at: number; ttlMs: number }; own?: { expiresAt?: number; ttl: '5m' | '1h' } } = {}) {
   const kept: { cache?: { at: number; ttlMs: number } } = {}
   on('clock.now', () => ({ value: NOW_UTC }))
   on('state.get', (_: unknown, e: { key: string }) => ({ value: { value: e.key === 'cache' ? (before ?? null) : null, version: 1 } }))
@@ -927,6 +927,8 @@ async function request($: any, on: any, usage: Record<string, number>, { agentId
     if (e.key === 'cache') kept.cache = e.value as { at: number; ttlMs: number }
     return { value: { isSet: true, version: 2 } }
   })
+  // Claude Code's own reading of the cache; versions before 2.1.333 have none.
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200_000 }, rateLimits: [], promptCache: own && { isWarm: true, ...own } } }))
   on('turn.step', async function* () {
     return {
       turnId: 't1',
@@ -952,6 +954,16 @@ test('a request that writes it for five minutes starts a five-minute one', async
 
 test('a request that only reads the cache renews it for as long as before', async ($, on) => {
   expect(await request($, on, { cache_read_input_tokens: 5000 }, { before: { at: NOW_UTC - HOUR, ttlMs: HOUR } })).toEqual({ at: NOW_UTC, ttlMs: HOUR })
+})
+
+test("Claude Code's own expiry time wins over the mod's estimate", async ($, on) => {
+  const usage = { cache_creation_input_tokens: 900, ephemeral_5m_input_tokens: 900, ephemeral_1h_input_tokens: 0 }
+  expect(await request($, on, usage, { own: { expiresAt: NOW_UTC + HOUR + 3000, ttl: '1h' } })).toEqual({ at: NOW_UTC + 3000, ttlMs: HOUR })
+})
+
+test("with nothing cached by Claude Code's reading, the estimate stands in", async ($, on) => {
+  const usage = { cache_creation_input_tokens: 900, ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 900 }
+  expect(await request($, on, usage, { own: { ttl: '5m' } })).toEqual({ at: NOW_UTC, ttlMs: HOUR })
 })
 
 test("a subagent's request leaves the conversation's cache alone", async ($, on) => {
@@ -1010,6 +1022,29 @@ test('a message gets its time as it is stored, a compaction summary does not', a
   await append('a1', 'assistant', 'response')
   expect(kept.stamps).toEqual({ p1: local, a1: local })
   expect(kept.latestAt).toBe(local)
+})
+
+test('once a minute the cache is read again, for requests made between turns', async ($, on) => {
+  on('clock.now', () => ({ value: NOW_UTC }))
+  // Only the once-a-minute timer fires, and only once.
+  let fired = false
+  on('clock.every', (_: unknown, e: { ms: number }) => {
+    if (e.ms !== 60_000 || fired) return new Promise<never>(() => {})
+    fired = true
+    return { value: undefined }
+  })
+  on('ui.invalidate', () => ({ value: undefined }))
+  on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
+  on('session.info', () => ({ value: { transcriptPath: '' } }))
+  on('session.usage', () => ({
+    value: { startedAt: 0, context: { window: 200_000 }, rateLimits: [], promptCache: { isWarm: true, expiresAt: NOW_UTC + HOUR, ttl: '1h' as const } },
+  }))
+  let done = () => {}
+  const isRead = new Promise<void>(resolve => (done = resolve))
+  const kept = watchState(on, key => key === 'cache' && done())
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await isRead
+  expect(kept.cache).toEqual({ at: NOW_UTC, ttlMs: HOUR })
 })
 
 test('opening a saved conversation brings in the times from its history', async ($, on) => {

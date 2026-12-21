@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement } from 'claude-code'
 
 import type { Stamps } from '../types'
-import { cacheLife, DELIVERED, FIVE_MINUTES, HistoryReader, HistoryTail, isPromptContent, readWindow } from './transcript'
+import { cacheLife, DELIVERED, FIVE_MINUTES, HistoryReader, HistoryTail, isPromptContent, ONE_HOUR, readWindow } from './transcript'
 import type { HistoryTimes } from './transcript'
 
 // Times are kept "local-shifted": UTC ms minus the zone offset, so the UTC
@@ -252,6 +252,8 @@ let isSeparatorOn = true
 // "Where the time on your messages goes" (desktop): on hover beside the app's
 // toolbar, or always, on its own line above the message.
 let isPromptTimeAbove = false
+// "Cache timer": how long until the prompt cache expires.
+let isCacheTimerOn = true
 
 // How long a turn took, kept short: 45s, 2m 14s, 1m, 1h 5m, 2h.
 function formatDuration(ms: number): string {
@@ -403,6 +405,18 @@ function remeasure($: EngineInterface): void {
   measureContext($).catch(err => $.ui.log(`message-timestamps: context: ${String(err)}`, { to: 'debug' }))
 }
 
+// Keeps Claude Code's own reading of the prompt cache, which also counts the
+// requests made between turns. False when there's none: before the first
+// answer, with nothing cached, and in versions before 2.1.333.
+async function keepOwnCache($: EngineInterface): Promise<boolean> {
+  const own = (await $.session.usage()).promptCache
+  if (own?.expiresAt === undefined) return false
+  const ttlMs = own.ttl === '1h' ? ONE_HOUR : FIVE_MINUTES
+  const reading = { at: own.expiresAt - ttlMs, ttlMs }
+  if (!isSame(await read($, cache), reading)) await update($, cache, () => reading)
+  return true
+}
+
 let pending: Promise<void> | undefined
 
 // One backfill at a time; a call while one runs shares it.
@@ -429,10 +443,11 @@ export const register: Register = (on, options) => {
   const isHoverTimeOn = options.hover_time !== false
   const isContextOn = options.context_left !== false
   const isToolTimeOn = options.tool_time !== false
-  const isCacheTimerOn = options.cache_timer !== false
+  isCacheTimerOn = options.cache_timer !== false
 
-  // Each request of the main conversation renews its prompt cache, counted
-  // from when the request was sent. The response says for how long it wrote
+  // Each request of the main conversation renews its prompt cache. Without
+  // Claude Code's own reading of it, the time is counted from when the request
+  // was sent. The response says for how long it wrote
   // the cache (1 hour or 5 minutes, the shorter when both); one that only read
   // it keeps the lifetime written before. Nothing here may throw: a failure
   // mid-stream would leave the request where it stood.
@@ -443,7 +458,8 @@ export const register: Register = (on, options) => {
     if (at !== undefined && result.usage !== null) {
       try {
         const u = result.usage
-        if (cacheLife(u, undefined) !== undefined) {
+        const isKept = await keepOwnCache($).catch(() => false)
+        if (!isKept && cacheLife(u, undefined) !== undefined) {
           await update($, cache, current => ({ at, ttlMs: cacheLife(u, current?.ttlMs) ?? FIVE_MINUTES }))
         }
       } catch (err) {
@@ -859,8 +875,14 @@ function ensurePoller($: EngineInterface): void {
     void refresh($)
   })
   // The toolbar's label ages ("Just now" -> "5 minutes ago"), and with it its
-  // width: redraw once a minute so the hover time moves with it.
-  $.clock.every(60000, () => $.ui.invalidate('ui.render'))
+  // width: redraw once a minute so the hover time moves with it. The cache may
+  // have been renewed since the last turn: read it again first.
+  // (Not from a `session.measure` hook: a Claude Code too old to know an event
+  // refuses the whole mod.)
+  $.clock.every(60000, async () => {
+    if (isCacheTimerOn) await keepOwnCache($).catch(err => $.ui.log(`message-timestamps: cache: ${String(err)}`, { to: 'debug' }))
+    $.ui.invalidate('ui.render')
+  })
 }
 
 // How far in from the right edge the app's hover toolbar under your message

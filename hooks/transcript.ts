@@ -27,7 +27,7 @@ export type HistoryTimes = {
 }
 
 export const FIVE_MINUTES = 5 * 60_000
-const ONE_HOUR = 60 * 60_000
+export const ONE_HOUR = 60 * 60_000
 
 // How long the prompt cache holds after a request, from what its answer says
 // it did with the cache, or undefined when it didn't use it. A write says for
