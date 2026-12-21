@@ -175,7 +175,7 @@ A copy installed from GitHub doesn't pick up your edits. First clone this reposi
 
 ## Running the tests
 
-In this folder, `claude plugin test .` runs the tests and `claude plugin validate .` checks the mod for errors.
+In this folder, `claude plugin test .` runs the tests and `claude plugin validate --strict .` checks the mod for errors.
 
 Some tests read a real session with its text taken out, [`tests/sample-history.ts`](tests/sample-history.ts). After a Claude Code update, make a new one from a session started with the new version, in which Claude ran tools and thought, then run the tests again. If a field the mod reads was renamed or dropped, or rows are written differently, they fail. They can't tell if a field kept its name but changed meaning.
 
