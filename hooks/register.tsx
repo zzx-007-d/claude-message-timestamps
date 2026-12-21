@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement } from 'claude-code'
 
 import type { Stamps } from '../types'
-import { cacheLife, DELIVERED, FIVE_MINUTES, HistoryReader, HistoryTail, readWindow } from './transcript'
+import { cacheLife, DELIVERED, FIVE_MINUTES, HistoryReader, HistoryTail, isPromptContent, readWindow } from './transcript'
 import type { HistoryTimes } from './transcript'
 
 // Times are kept "local-shifted": UTC ms minus the zone offset, so the UTC
@@ -287,17 +287,12 @@ function workLabel(thought: number | undefined, written: number | undefined): st
 // `rule` says otherwise.
 export function formatStamp(local: number, localNow: number, rule: DateRule = 'auto'): string {
   const d = new Date(local)
-  const now = new Date(localNow)
   const hours = d.getUTCHours()
   const time = isTwelveHour
     ? dateStyle.twelveHour(hours % 12 || 12, pad(d.getUTCMinutes()), hours < 12)
     : `${pad(hours)}:${pad(d.getUTCMinutes())}`
-  const sameDay =
-    d.getUTCFullYear() === now.getUTCFullYear() &&
-    d.getUTCMonth() === now.getUTCMonth() &&
-    d.getUTCDate() === now.getUTCDate()
-  if (rule === 'omit' || (rule === 'auto' && sameDay)) return time
-  const year = d.getUTCFullYear() === now.getUTCFullYear() ? null : d.getUTCFullYear()
+  if (rule === 'omit' || (rule === 'auto' && dayNumber(local) === dayNumber(localNow))) return time
+  const year = d.getUTCFullYear() === new Date(localNow).getUTCFullYear() ? null : d.getUTCFullYear()
   return dateStyle.withTime(d.getUTCDate(), d.getUTCMonth(), year, time)
 }
 
@@ -308,13 +303,8 @@ type Block = { type: string }
 function isShownRow(message: { type: string; name?: string; isMeta?: true; content: readonly Block[] }): boolean {
   // A slash command's printed output (/reload-plugins, /cost, ...).
   if (message.type === 'system') return message.name === 'local_command'
-  const hasText = message.content.some(b => b.type === 'text')
-  if (message.type === 'user') {
-    // A pasted image sent with no text is a prompt too.
-    const isPrompt = message.content.some(b => b.type === 'text' || b.type === 'image')
-    return !message.isMeta && isPrompt && !message.content.some(b => b.type === 'tool_result')
-  }
-  return message.type === 'assistant' && hasText
+  if (message.type === 'user') return !message.isMeta && isPromptContent(message.content)
+  return message.type === 'assistant' && message.content.some(b => b.type === 'text')
 }
 
 async function zoneOffset($: EngineInterface): Promise<number> {

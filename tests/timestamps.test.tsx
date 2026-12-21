@@ -957,3 +957,81 @@ test('a request that only reads the cache renews it for as long as before', asyn
 test("a subagent's request leaves the conversation's cache alone", async ($, on) => {
   expect(await request($, on, { cache_creation_input_tokens: 900, ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 900 }, { agentId: 'a1' })).toBeUndefined()
 })
+
+// What the mod keeps while the conversation runs, by name. The kit holds the
+// values; this watches them being written.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function watchState(on: any, onWrite: (key: string) => void = () => {}) {
+  const kept: Record<string, unknown> = {}
+  on('state.set', (_: unknown, e: { key: string; value: unknown }, next: (e: unknown) => unknown) => {
+    const value = e.value as { shape?: string; value?: unknown } | null
+    kept[e.key] = value !== null && typeof value === 'object' && 'shape' in value ? value.value : value
+    onWrite(e.key)
+    return next(e)
+  })
+  return kept
+}
+
+test('a turn you start sets the clock, one a notification woke leaves it', async ($, on) => {
+  let now = NOW_UTC
+  on('clock.now', () => ({ value: now }))
+  on('prompt.submit', (_: unknown, e: { text: string }) => ({ text: e.text }))
+  on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
+  const kept = watchState(on)
+  const turn = async (turnId: string, kind: 'composer' | 'task-notification') => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await $.prompt.submit({ text: 'hi', wait: false, origin: { kind } } as any)
+    await $.turn.start({ text: 'hi', turnId })
+  }
+  await turn('t1', 'composer')
+  const first = kept.promptAt
+  expect(typeof first).toBe('number')
+  now += 12 * 60_000
+  await turn('t2', 'task-notification')
+  expect(kept.promptAt).toBe(first)
+  now += 60_000
+  await turn('t3', 'composer')
+  expect(kept.promptAt).toBe((first as number) + 13 * 60_000)
+})
+
+test('a message gets its time as it is stored, a compaction summary does not', async ($, on) => {
+  on('clock.now', () => ({ value: NOW_UTC }))
+  on('clock.every', () => ({ value: undefined }))
+  const kept = watchState(on)
+  const append = (uuid: string, type: 'user' | 'assistant', door: string) =>
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    $.session.append({ uuid, door, origin: { kind: 'engine' }, message: { type, content: [{ type: 'text', text: 'hi' }] } } as any)
+  const local = NOW_UTC - new Date().getTimezoneOffset() * 60_000
+  await append('sum1', 'user', 'compaction')
+  expect(kept.stamps).toBeUndefined()
+  await append('p1', 'user', 'prompt')
+  expect(kept.stamps).toEqual({ p1: local })
+  expect(kept.latestAt).toBeUndefined()
+  await append('a1', 'assistant', 'response')
+  expect(kept.stamps).toEqual({ p1: local, a1: local })
+  expect(kept.latestAt).toBe(local)
+})
+
+test('opening a saved conversation brings in the times from its history', async ($, on) => {
+  const rows = [
+    { type: 'user', uuid: 'p1', timestamp: '2026-11-14T10:00:00Z', message: { content: 'hi' } },
+    { type: 'assistant', uuid: 'a1', timestamp: '2026-11-14T10:00:42Z', message: { id: 'msg_1', content: [{ type: 'text', text: 'ok' }] } },
+  ]
+  const text = rows.map(r => JSON.stringify(r)).join('\n') + '\n'
+  on('clock.now', () => ({ value: NOW_UTC }))
+  on('clock.every', () => ({ value: undefined }))
+  on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
+  on('session.info', () => ({ value: { transcriptPath: '/history.jsonl' } }))
+  on('fs.exists', () => ({ value: true }))
+  on('fs.stat', () => ({ value: { kind: 'file' as const, size: text.length, mtimeMs: 0, isLink: false } }))
+  on('fs.read', (_: unknown, e: { offset?: number; length?: number }) => ({ value: text.slice(e.offset ?? 0, (e.offset ?? 0) + (e.length ?? text.length)) }))
+  // The history is read without holding up the start: wait for its last write.
+  let done = () => {}
+  const isRead = new Promise<void>(resolve => (done = resolve))
+  const kept = watchState(on, key => key === 'durations' && done())
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await isRead
+  expect(Object.keys(kept.stamps as object)).toEqual(['p1', 'a1', 'msg_1'])
+  expect(kept.finals).toEqual(['msg_1'])
+  expect(kept.durations).toEqual({ msg_1: 42_000 })
+})

@@ -89,6 +89,11 @@ const isDelivered = (row: Row) => row.type === 'user' && DELIVERED.has(row.origi
 const COMMAND = /^\s*<(command-name|command-message|local-command-stdout|local-command-caveat)>/
 const isCommand = (row: Row) => row.type === 'user' && typeof row.message?.content === 'string' && COMMAND.test(row.message.content)
 
+// Whether a user message's blocks are a prompt's, not a tool's result. A
+// pasted image sent with no text is a prompt too.
+export const isPromptContent = (blocks: readonly Block[]): boolean =>
+  blocks.some(b => b?.type === 'text' || b?.type === 'image') && !blocks.some(b => b?.type === 'tool_result')
+
 // Rows the transcript draws as a prompt, an answer's text or a command's output.
 function isShown(row: Row): boolean {
   const content = row.message?.content
@@ -96,9 +101,7 @@ function isShown(row: Row): boolean {
     // A compacted chat's summary is a hidden row, often stamped earlier than
     // the prompt before it: not a message you sent.
     if (row.isMeta || row.isCompactSummary) return false
-    if (typeof content === 'string') return true
-    // A pasted image sent with no text is a prompt too.
-    return Array.isArray(content) && content.some((b: Block) => b?.type === 'text' || b?.type === 'image') && !content.some((b: Block) => b?.type === 'tool_result')
+    return typeof content === 'string' || (Array.isArray(content) && isPromptContent(content))
   }
   if (row.type === 'assistant') return Array.isArray(content) && hasText(content)
   // A slash command's printed output (/reload-plugins, /cost, ...).
@@ -113,9 +116,13 @@ export class HistoryReader {
   private tokens: Stamps = {}
   private tools: Stamps = {}
   private cache: HistoryTimes['cache'] = null
+  // Rows already read, by uuid: after a compaction Claude Code can save some
+  // a second time, and counted again they'd put an old answer last.
+  private seen = new Set<string>()
   // The turn still open: its prompt, its latest answer so far, and what it
   // has written and thought. Every row of one API message repeats that
   // message's usage, so tokens are kept per message and added up at the end.
+  // Its times are real ones, not local-shifted: the clocks may change midway.
   private promptTime: number | null = null
   private lastReply: string | null = null
   private lastTextTime: number | null = null
@@ -168,6 +175,10 @@ export class HistoryReader {
     } catch {
       return
     }
+    if (row.uuid) {
+      if (this.seen.has(row.uuid)) return
+      this.seen.add(row.uuid)
+    }
     if (!this.isStarted) {
       if (row.type !== 'user' || !isShown(row) || isDelivered(row) || isCommand(row)) return
       this.isStarted = true
@@ -206,13 +217,13 @@ export class HistoryReader {
     if (msgId && !(msgId in this.rows)) this.rows[msgId] = local
     if (row.type === 'user' && isCommand(row)) {
       this.endStretch()
-      this.commandTime = local
+      this.commandTime = when
     } else if (row.type === 'user' && !isDelivered(row)) {
       this.endStretch()
-      this.restart(local)
+      this.restart(when)
     } else if (row.type === 'assistant' && msgId) {
       this.lastReply = msgId
-      this.lastTextTime = local
+      this.lastTextTime = when
     }
   }
 
@@ -322,37 +333,7 @@ export async function readWindow(start: number, size: number, file: HistoryFile)
 }
 
 // How many bytes `text` takes in UTF-8.
-export function utf8Length(text: string): number {
-  let bytes = 0
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i)
-    if (c < 0x80) bytes += 1
-    else if (c < 0x800) bytes += 2
-    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length) {
-      bytes += 4
-      i++
-    } else bytes += 3
-  }
-  return bytes
-}
-
-const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+export const utf8Length = (text: string): number => new TextEncoder().encode(text).length
 
 // Where the first newline byte is in base64-encoded bytes, or -1.
-export function firstNewline(base64: string): number {
-  let bits = 0
-  let count = 0
-  let index = 0
-  for (const ch of base64) {
-    const value = BASE64.indexOf(ch)
-    if (value < 0) continue
-    bits = ((bits << 6) | value) & 0xffff
-    count += 6
-    if (count >= 8) {
-      count -= 8
-      if (((bits >> count) & 0xff) === 10) return index
-      index++
-    }
-  }
-  return -1
-}
+export const firstNewline = (base64: string): number => atob(base64).indexOf('\n')

@@ -235,6 +235,45 @@ test('the summary saved when a chat is compacted is not a message', () => {
   expect(out.durations).toEqual({ msg_1: 10_000, msg_2: 60_000 })
 })
 
+// After a compaction Claude Code can write rows it had already saved a second
+// time, ids and times unchanged. Counted again, they put an older answer last
+// and gave it part of its own time, tokens and thinking.
+test('rows saved a second time after a compaction are not counted again', () => {
+  const rows = [
+    prompt('p1', '00:00'),
+    cached(worked(tool('a1', 'msg_1', '00:05'), 300, 4_000), { oneHour: 900 }),
+    cached(worked(text('a2', 'msg_2', '00:38'), 1_200, 6_500), { read: 900 }),
+    prompt('p2', '20:00'),
+    cached(worked(text('a3', 'msg_3', '20:30'), 40), { read: 900, oneHour: 50 }),
+  ]
+  const summary = { ...prompt('sum1', '21:00'), isCompactSummary: true }
+  expect(read([...rows, summary, ...rows.slice(2, 3)])).toEqual(read(rows))
+  expect(read([...rows, summary, ...rows])).toEqual(read(rows))
+})
+
+// The clocks change during a turn: how long it took is still the time that
+// went by, not the difference between what the wall clock read.
+test('a turn that runs through a clock change keeps its real length', () => {
+  const RealDate = Date
+  const change = Date.parse(at('05:00'))
+  try {
+    for (const [before, after] of [[-60, -120], [-120, -60]] as const) {
+      globalThis.Date = class extends RealDate {
+        override getTimezoneOffset() {
+          return this.getTime() < change ? before : after
+        }
+      } as DateConstructor
+      const out = read([prompt('p1', '00:00'), text('a1', 'msg_1', '10:00'), command('c1', '11:00', 'brainstorm'), text('a2', 'msg_2', '12:00')])
+      expect(out.durations).toEqual({ msg_1: 600_000, msg_2: 60_000 })
+      // The times shown still follow the wall clock.
+      expect(out.rows.p1).toBe(Date.parse(at('00:00')) - before * 60_000)
+      expect(out.rows.msg_1).toBe(Date.parse(at('10:00')) - after * 60_000)
+    }
+  } finally {
+    globalThis.Date = RealDate
+  }
+})
+
 // Every row of one API message carries that message's full usage, and only
 // its thinking row carries how long it thought.
 const worked = (row: ReturnType<typeof tool>, outputTokens: number, thinkingMs?: number) => ({
