@@ -1,0 +1,19 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # The newest version on purpose: an update of Claude Code can break the mod.
+      - run: npm install -g @anthropic-ai/claude-code@latest
+      - run: claude plugin validate --strict .
+      - run: claude plugin test .

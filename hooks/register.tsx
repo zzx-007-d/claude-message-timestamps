@@ -114,7 +114,7 @@ const WORK_WORDS: Record<Language, WorkWords> = {
 }
 
 // A token count kept short: 850, 1.5k, 12k, 2.3M.
-export function formatTokens(count: number, decimal: string): string {
+function formatTokens(count: number, decimal: string): string {
   const short = (n: number, unit: string) => `${n.toFixed(1).replace(/\.0$/, '').replace('.', decimal)}${unit}`
   if (count < 1000) return String(count)
   if (count < 9_950) return short(count / 1000, 'k')
@@ -127,7 +127,7 @@ export function formatTokens(count: number, decimal: string): string {
 const dayNumber = (local: number) => Math.floor(local / 86_400_000)
 
 // The day separator's words for the day a message was sent.
-export function formatDay(local: number, localNow: number): string {
+function formatDay(local: number, localNow: number): string {
   const days = dayNumber(localNow) - dayNumber(local)
   if (days === 0) return dateStyle.today
   if (days === 1) return dateStyle.yesterday
@@ -168,7 +168,7 @@ const PAUSE_WORDS: Record<Language, (hours: number) => string> = {
 
 // What's left of `limit` once `used` tokens are taken, as a whole percentage
 // from 0 to 100.
-export function percentLeft(used: number, limit: number): number {
+function percentLeft(used: number, limit: number): number {
   return Math.min(100, Math.max(0, Math.round(100 * (1 - used / limit))))
 }
 
@@ -254,7 +254,7 @@ let isSeparatorOn = true
 let isPromptTimeAbove = false
 
 // How long a turn took, kept short: 45s, 2m 14s, 1m, 1h 5m, 2h.
-export function formatDuration(ms: number): string {
+function formatDuration(ms: number): string {
   const s = Math.round(ms / 1000)
   if (s < 60) return `${s}s`
   const [big, small, bigUnit, smallUnit] =
@@ -285,7 +285,7 @@ function workLabel(thought: number | undefined, written: number | undefined): st
 
 // "23:21" today, or with the date another day ("2 Oct, 08:05") unless
 // `rule` says otherwise.
-export function formatStamp(local: number, localNow: number, rule: DateRule = 'auto'): string {
+function formatStamp(local: number, localNow: number, rule: DateRule = 'auto'): string {
   const d = new Date(local)
   const hours = d.getUTCHours()
   const time = isTwelveHour

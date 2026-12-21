@@ -267,13 +267,13 @@ export class HistoryReader {
 
 // How to read a range of the history file: as text (a character cut at the
 // range's end comes back as U+FFFD), or as base64-encoded bytes.
-export type HistoryFile = {
+type HistoryFile = {
   read: (offset: number, length: number) => Promise<string>
   readBytes: (offset: number, length: number) => Promise<string>
 }
 
 // The most one read returns.
-export const PIECE = 4 * 1024 * 1024
+const PIECE = 4 * 1024 * 1024
 
 // One history file, read as it grows: each read takes only the lines added
 // since the one before. A line still being written waits for the next read.

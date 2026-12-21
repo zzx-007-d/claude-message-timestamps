@@ -32,7 +32,7 @@ New sessions pick the mod up on their own. In a session that's already open, typ
 
 You need:
 
-- Claude Code with mod support. The mod was built on version 2.1.325 and last tested on 2.1.347. Versions before 2.1.271 can't load it. Mods are an early-access feature, so a future update of Claude Code could break it.
+- Claude Code with mod support. The mod was built on version 2.1.325 and last tested on 2.1.353. Versions before 2.1.271 can't load it. Mods are an early-access feature, so a future update of Claude Code could break it.
 - A Code tab session, in the desktop app or the terminal. The regular Chat tab doesn't run mods.
 
 ### Updating and turning it off
